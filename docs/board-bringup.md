@@ -1,6 +1,6 @@
 # Coralboard bring-up
 
-A checklist from unboxing to running our memory step on the NPU. It was compiled from Google's and Synaptics' docs and the Torq compiler source on 2026-09-24, and steps 1 and 3 worked on our board on 2026-12-21. A tiny bf16 test (`a @ b + a`, 16×16) then ran on the NPU and matched the host simulator bit for bit, using the 2.3.2 compiler with both the 2.3.2 runtime and the image's own 2.1 runtime. The delta-rule memory step then ran on the NPU and matched the simulator ([results](../results/npu/notes.md)). Step 2 **hasn't been tried yet**. Update it as we go.
+A checklist from unboxing to running our memory step on the NPU. It was compiled from Google's and Synaptics' docs and the Torq compiler source on 2026-09-24, and steps 1 and 3 worked on our board on 2026-12-21. A tiny bf16 test (`a @ b + a`, 16×16) then ran on the NPU and matched the host simulator bit for bit, using the 2.3.2 compiler with both the 2.3.2 runtime and the image's own 2.1 runtime. The memory step then ran on the NPU and matched the simulator, for the [delta rule](../results/npu/notes.md) and the [Hebbian rule](../results/npu/hebbian/notes.md). Step 2 **hasn't been tried yet**. Update it as we go.
 
 ## What you need
 

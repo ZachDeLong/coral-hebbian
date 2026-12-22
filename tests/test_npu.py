@@ -36,8 +36,9 @@ def test_both_forms_are_close_to_the_float_update():
     S = round_bf16(0.1 * torch.randn(2, 32, 32, generator=g, dtype=torch.float64))
     k = round_bf16(torch.nn.functional.normalize(torch.randn(2, 32, generator=g, dtype=torch.float64), dim=-1))
     v = round_bf16(torch.nn.functional.normalize(torch.randn(2, 32, generator=g, dtype=torch.float64), dim=-1))
-    for form in FORMS:
-        _, new = step(S, k, v, form, 0.99)
-        lam = constant("direct", 0.99) if form == "direct" else 1 - constant("residual", 0.99)
-        assert (new - update(S, k, v, "delta", lam, 1.0)).abs().max() < 4e-3
-        assert torch.equal(new, round_bf16(new))  # the result is storable as bf16
+    for rule in ("delta", "hebbian"):
+        for form in FORMS:
+            _, new = step(S, k, v, form, 0.99, rule)
+            lam = constant("direct", 0.99) if form == "direct" else 1 - constant("residual", 0.99)
+            assert (new - update(S, k, v, rule, lam, 1.0)).abs().max() < 4e-3
+            assert torch.equal(new, round_bf16(new))  # the result is storable as bf16

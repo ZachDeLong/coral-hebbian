@@ -59,7 +59,7 @@ About 0.55 ms per step, including copying k and v in and the readout out. Not op
 
 ## Limits
 
-One board, one memory size, synthetic tasks, the delta rule only, β = 1, two decay rates. The Hebbian rule and INT8 haven't run on the chip. The rounding rules were checked only for these graphs with this compiler version.
+One board, one memory size, synthetic tasks, the delta rule only, β = 1, two decay rates. INT8 hasn't run on the chip. The rounding rules were checked only with this compiler version. The Hebbian rule was run afterward: [results](hebbian/notes.md).
 
 ## Reproduce
 

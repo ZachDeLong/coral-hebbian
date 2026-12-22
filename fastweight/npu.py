@@ -1,4 +1,4 @@
-"""The delta-rule step as the Coral NPU computes it in bf16.
+"""The memory step as the Coral NPU computes it in bf16.
 
 The simulator in `memory.py` does a whole step in float32 and rounds S once. The NPU
 stores every intermediate result as bf16, so it rounds after each operation. These rules
@@ -11,8 +11,10 @@ reproduce it bit for bit (results/npu/notes.md):
 
 `step` follows the two graphs in board/step_mlir.py operation by operation:
 
-    direct    lam*S + e k^T              e = v - lam*p,       p = S k
-    residual  S + (e k^T - (1-lam)*S)    e = (v - p) + (1-lam)*p
+    direct    lam*S + e k^T              delta: e = v - lam*p,  p = S k
+    residual  S + (e k^T - (1-lam)*S)    delta: e = (v - p) + (1-lam)*p
+
+For the Hebbian rule e = v in both.
 """
 
 import torch
@@ -43,16 +45,18 @@ def matvec(S: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
     return round_bf16(total.double())
 
 
-def step(S: torch.Tensor, k: torch.Tensor, v: torch.Tensor, form: str, lam: float):
+def step(S: torch.Tensor, k: torch.Tensor, v: torch.Tensor, form: str, lam: float, rule: str = "delta"):
     """S: (B, d, d), k and v: (B, d), all float64 holding bf16 values. Returns (S k, S_new)."""
     c = constant(form, lam)
     add, mul = round_bf16, lambda x: round_bf16(x, multiply=True)
     p = matvec(S, k)
-    if form == "direct":
-        err = add(v - mul(c * p))
-    elif form == "residual":
-        err = add(add(v - p) + mul(c * p))
-    else:
+    if form not in FORMS:
         raise ValueError(f"unknown form: {form}")
+    if rule == "hebbian":
+        err = v
+    elif rule == "delta":
+        err = add(v - mul(c * p)) if form == "direct" else add(add(v - p) + mul(c * p))
+    else:
+        raise ValueError(f"unknown rule: {rule}")
     write, decay = mul(err[:, :, None] * k[:, None, :]), mul(c * S)
     return p, add(decay + write) if form == "direct" else add(S + add(write - decay))

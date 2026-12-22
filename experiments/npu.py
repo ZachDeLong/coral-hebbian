@@ -1,4 +1,4 @@
-"""Run the bf16 delta-rule memory on the Coral NPU and compare it with the simulator.
+"""Run the bf16 memory on the Coral NPU and compare it with the simulator.
 
     npu.py prepare  WORK        write the task streams as bf16 bits
     npu.py predict  WORK OUT    simulator baselines + the chip model (fastweight/npu.py)
@@ -7,6 +7,7 @@
 
 Between predict and compare, run each stream on the board (see results/npu/notes.md):
     run_stream.py {task}_{seed}.npz step_{form}_{lam}.vmfb read_{n}.vmfb {task}_{seed}_{form}_{lam}.npu.npz
+With --rule hebbian, {form} is hebbian_direct or hebbian_residual in every file name.
 """
 
 import argparse
@@ -60,6 +61,10 @@ def load_task(name, seed):
     return keys, codebook[ids], keys, grade
 
 
+def stem(name, seed, rule, form, lam):
+    return f"{name}_{seed}_{form if rule == 'delta' else f'{rule}_{form}'}_{lam}"
+
+
 def digest(S):
     return hashlib.sha256(np.ascontiguousarray(S).tobytes()).hexdigest()[:16]
 
@@ -86,7 +91,7 @@ def prepare(work):
 
 
 @torch.no_grad()
-def predict(work, out):
+def predict(work, out, rule):
     rows = []
     for name, seed in runs():
         keys, values, queries, grade = load_task(name, seed)
@@ -94,7 +99,7 @@ def predict(work, out):
         for lam in LAMS:
             for tag, l in (("", lam), ("@effective", constant("direct", lam))):
                 for fmt in (None, "bf16"):
-                    cfg = MemoryConfig(rule="delta", lam=l, float_format=fmt)
+                    cfg = MemoryConfig(rule=rule, lam=l, float_format=fmt)
                     S = stream_through(cfg, keys, values, seed + 1).S
                     rows.append(dict(task=name, seed=seed, lam=lam, system=f"sim_{fmt or 'fp32'}{tag}",
                                      **grade(torch.einsum("bij,bnj->bni", S, queries))))
@@ -105,31 +110,31 @@ def predict(work, out):
                 S = torch.zeros(K.shape[0], K.shape[2], K.shape[2], dtype=torch.float64)
                 before = []
                 for t in range(K.shape[1]):
-                    p, S = step(S, K[:, t], V[:, t], form, lam)
+                    p, S = step(S, K[:, t], V[:, t], form, lam, rule)
                     before.append(p)
                 bits = to_bits(S)
-                np.savez(work / f"{name}_{seed}_{form}_{lam}.model.npz", S=bits, before=to_bits(torch.stack(before, 1)))
+                np.savez(work / f"{stem(name, seed, rule, form, lam)}.model.npz", S=bits, before=to_bits(torch.stack(before, 1)))
                 rows.append(dict(task=name, seed=seed, lam=lam, system=f"model_{form}", state_sha=digest(bits),
                                  **grade(torch.einsum("bij,bnj->bni", S.float(), queries))))
                 print(rows[-1], flush=True)
     write_rows(out / "predicted.csv", rows)
 
 
-def compare(work, out):
+def compare(work, out, rule):
     rows = []
     for name, seed in runs():
         _, _, queries, grade = load_task(name, seed)
         for form in FORMS:
             for lam in LAMS:
-                stem = f"{name}_{seed}_{form}_{lam}"
-                npu, model = np.load(work / f"{stem}.npu.npz"), np.load(work / f"{stem}.model.npz")
+                run = stem(name, seed, rule, form, lam)
+                npu, model = np.load(work / f"{run}.npu.npz"), np.load(work / f"{run}.model.npz")
                 S, M = from_bits(npu["S"]), from_bits(model["S"])
                 base = dict(task=name, seed=seed, lam=lam)
                 rows.append(dict(**base, system=f"npu_{form}", state_sha=digest(npu["S"]),
                                  **grade(torch.einsum("bij,bnj->bni", S.float(), queries))))
                 rows.append(dict(**base, system=f"npu_{form}_npu_read", **grade(from_bits(npu["answers"]).transpose(1, 2))))
                 step_same = (npu["before"] == model["before"]).all(-1)  # (B, T)
-                print(f"{stem:24} state bits equal to model: {(S == M).double().mean():.6f}  "
+                print(f"{run:32} state bits equal to model: {(S == M).double().mean():.6f}  "
                       f"max diff {(S - M).abs().max():.1e}  readouts equal: {step_same.mean():.6f}  "
                       f"streams fully equal: {int((S == M).all(-1).all(-1).sum())}/{S.shape[0]}  "
                       f"{np.median(npu['step_us']):.0f} us/step")
@@ -144,18 +149,18 @@ def compare(work, out):
 
 
 @torch.no_grad()
-def verify(work, out):
+def verify(work, out, rule):
     rows = []
     for name, seed in runs():
         z = np.load(work / f"{name}_{seed}.npz")
         K, V = from_bits(z["keys"]), from_bits(z["values"])
         for form in FORMS:
             for lam in LAMS:
-                npu = np.load(work / f"{name}_{seed}_{form}_{lam}.npu.npz")
+                npu = np.load(work / f"{stem(name, seed, rule, form, lam)}.npu.npz")
                 N, NP = from_bits(npu["S"]), from_bits(npu["before"])
                 S, same = torch.zeros_like(N), 0
                 for t in range(K.shape[1]):
-                    p, S = step(S, K[:, t], V[:, t], form, lam)
+                    p, S = step(S, K[:, t], V[:, t], form, lam, rule)
                     same += int((p == NP[:, t]).all(-1).sum())
                 rows.append(dict(task=name, seed=seed, form=form, lam=lam, streams=N.shape[0],
                                  streams_exact=int((S == N).all(-1).all(-1).sum()),
@@ -173,6 +178,7 @@ if __name__ == "__main__":
     ap.add_argument("command", choices=("prepare", "predict", "compare", "verify"))
     ap.add_argument("work", type=Path)
     ap.add_argument("out", type=Path, nargs="?", default=Path("results/npu"))
+    ap.add_argument("--rule", choices=("delta", "hebbian"), default="delta")
     a = ap.parse_args()
     a.work.mkdir(parents=True, exist_ok=True)
-    prepare(a.work) if a.command == "prepare" else {"predict": predict, "compare": compare, "verify": verify}[a.command](a.work, a.out)
+    prepare(a.work) if a.command == "prepare" else {"predict": predict, "compare": compare, "verify": verify}[a.command](a.work, a.out, a.rule)
