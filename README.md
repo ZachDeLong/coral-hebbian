@@ -82,6 +82,10 @@ With λ = 0.999, INT8 stayed at 0.99–1.02× at all four lengths. Two common fi
 
 Before running it, we [committed a prediction](results/bf16/predictions.md) that bf16 would stop forgetting at λ ≥ 0.998, for the same dead-zone reason as INT4. It didn't. The prediction only considered entries sitting still, but every step also adds a write, and a typical write is 4–15 bf16 steps wide. That makes the rounding errors vary from step to step instead of cancelling the decay each time. It's finding 3 again. ([results](results/bf16/notes.md))
 
+### 5. Separately trained memories can be added together
+
+In simulation, 16 memories that each learned 32 pairs were added up and rounded once. At INT8 with λ = 0.99, the merged Hebbian memory recalls 92% of all 512 pairs. One memory that learned all 512 itself recalls 32%, because its early pairs fade while it learns the later ones. With λ = 0.999 the gap is small (93.5% against 90%). The catch: 16 memories take 16 times the space while they learn. Not run on the chip yet. ([results](results/merge/notes.md))
+
 ## What to run on the chip
 
 Use the delta rule, stored as bf16, with the decay written as `S + (write − (1−λ)·S)`. INT8 halves the size of S and scores about the same, but it needs a scale picked in advance and the change rounded before it's added. It isn't faster, because the math is still bf16. The chip's Torq compiler supports INT4 only for weights, not for a changing state like S, so the INT4 results are about low-precision memory in general.
@@ -123,6 +127,8 @@ python -m venv .venv
 .venv/Scripts/python experiments/sweep.py --seeds 3 --lams 0.99 0.995 0.997 0.998 0.999 1.0 --out results/bf16/recall
 .venv/Scripts/python experiments/rebind_sweep.py --seeds 3 --lams 0.99 0.995 0.997 0.998 0.999 1.0 --out results/bf16/rebind
 .venv/Scripts/python experiments/answers.py
+# merging memories, finding 5
+.venv/Scripts/python experiments/merge.py
 # the animation at the top, and the chip charts (from the committed NPU scores)
 .venv/Scripts/python experiments/replay.py
 .venv/Scripts/python experiments/chip_chart.py
@@ -145,6 +151,7 @@ fastweight/rebind.py       rebinding task
 experiments/sweep.py       recall grid: CSVs + forgetting-curve plots
 experiments/collapse.py    quantized/fp32 against write size
 experiments/rebind_sweep.py  rebinding grid
+experiments/merge.py       finding 5: adding separately trained memories
 experiments/answers.py     the chart in finding 2
 experiments/replay.py      the animation at the top of this README
 experiments/chip_chart.py  the charts in finding 1
