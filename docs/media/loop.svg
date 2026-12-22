@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" font-family="'Segoe UI',system-ui,-apple-system,Helvetica,Arial,sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How the memory learns on the chip</title>
+  <desc id="d">A key and a value go into a fixed update step on the NPU. The step returns an answer and a new state matrix S, which is rounded for storage and fed back in on the next step.</desc>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#52514e"/></marker></defs>
+  <rect width="880" height="250" rx="8" fill="#fcfcfb"/>
+  <g fill="#fff" stroke="#c2c1b9" stroke-width="1.5">
+    <rect x="30" y="50" width="170" height="70" rx="8"/>
+    <rect x="680" y="50" width="170" height="70" rx="8"/>
+  </g>
+  <rect x="310" y="40" width="260" height="90" rx="8" fill="#6a4ce2"/>
+  <rect x="310" y="178" width="260" height="50" rx="8" fill="#eeebfb" stroke="#6a4ce2" stroke-width="1.5"/>
+  <g fill="none" stroke="#52514e" stroke-width="2" marker-end="url(#a)">
+    <path d="M200 85H306"/><path d="M570 85H676"/>
+    <path d="M530 130V174"/><path d="M350 178V134"/>
+  </g>
+  <g text-anchor="middle" fill="#0b0b0b" font-size="16" font-weight="600">
+    <text x="115" y="80">key k, value v</text><text x="765" y="80">answer</text>
+    <text x="440" y="80" fill="#fff">update step on the NPU</text>
+    <text x="440" y="200">memory S, 128 × 128 numbers</text>
+  </g>
+  <g text-anchor="middle" fill="#52514e" font-size="13.5">
+    <text x="115" y="102">something to remember</text><text x="765" y="102">what S says about k</text>
+    <text x="440" y="103" fill="#fff">compiled once, never changes</text>
+    <text x="440" y="218">stored in bf16 (INT8 and INT4 simulated)</text>
+  </g>
+  <g fill="#52514e" font-size="13.5"><text x="542" y="158">new S</text><text x="338" y="158" text-anchor="end">S from last step</text></g>
+</svg>
