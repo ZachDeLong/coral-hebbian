@@ -1,8 +1,9 @@
 """README animation: 64 keys keep getting new values. What does each memory answer?
 
     .venv/Scripts/python experiments/replay.py                                      # docs/media/replay.gif
-    .venv/Scripts/python experiments/replay.py --theme dark --cols 2 --dpi 200 \\
-        --panels fp32 chip-int8 int4 int4-delta --out replay.mp4                    # needs ffmpeg
+    .venv/Scripts/python experiments/replay.py --theme dark --cols 2 --out replay.mp4   # needs ffmpeg
+    .venv/Scripts/python experiments/replay.py --panels fp32 chip-int8 int4 int4-delta \\
+        --out replay.json                                                           # the data, for a web page
 
 Reruns the rebinding experiment (Hebbian unless noted, decay 0.99) and asks every key
 for its value as the writes go by. The squares are the first stream of seed 0. The
@@ -11,6 +12,7 @@ The chip panels use the chip model in fastweight/npu.py, which matches the NPU b
 """
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -126,6 +128,15 @@ def draw(data, titles, theme, out: Path, every: int, fps: int, hold: float, dpi:
     plt.close(fig)
 
 
+def export(data, names, out: Path, every: int):
+    """Per panel: the first stream's squares as one digit per key and frame (0 not written yet, 1 latest,
+    2 older, 3 wrong), and the share of latest and older answers over all streams, in %."""
+    share = lambda d, code: [round(100 * float((f[f != EMPTY] == code).mean())) for f in d]
+    out.write_text(json.dumps(dict(every=every, panels={
+        name: dict(squares=["".join(map(str, f[0])) for f in d], latest=share(d, LATEST), older=share(d, STALE))
+        for name, d in zip(names, data)}), separators=(",", ":")))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--panels", nargs="+", choices=PANELS, default=DEFAULT)
@@ -140,7 +151,10 @@ def main():
     data = [np.concatenate([replay(PANELS[name][1], s, a.every) for s in SEEDS], axis=1) for name in a.panels]
     for name, d in zip(a.panels, data):
         print(f"{name:11s} latest {100 * (d[-1] == LATEST).mean():5.2f}  stale {100 * (d[-1] == STALE).mean():5.2f}")
-    draw(data, [PANELS[name][0] for name in a.panels], a.theme, a.out, a.every, a.fps, a.hold, a.dpi, a.cols or len(a.panels))
+    if a.out.suffix == ".json":
+        export(data, a.panels, a.out, a.every)
+    else:
+        draw(data, [PANELS[name][0] for name in a.panels], a.theme, a.out, a.every, a.fps, a.hold, a.dpi, a.cols or len(a.panels))
     print(f"wrote {a.out}")
 
 
