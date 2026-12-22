@@ -1,12 +1,13 @@
 """README animation: 64 keys keep getting new values. What does each memory answer?
 
     .venv/Scripts/python experiments/replay.py                                      # docs/media/replay.gif
-    .venv/Scripts/python experiments/replay.py --theme dark --out replay.mp4        # needs ffmpeg
+    .venv/Scripts/python experiments/replay.py --theme dark --cols 2 --dpi 200 \\
+        --panels fp32 chip-int8 int4 int4-delta --out replay.mp4                    # needs ffmpeg
 
 Reruns the rebinding experiment (Hebbian unless noted, decay 0.99) and asks every key
 for its value as the writes go by. The squares are the first stream of seed 0. The
 percentages are over all 3 seeds x 32 streams, and end on the published numbers.
-The bf16 panel uses the chip model in fastweight/npu.py, which matches the NPU bit for bit.
+The chip panels use the chip model in fastweight/npu.py, which matches the NPU bit for bit.
 """
 
 import argparse
@@ -25,7 +26,7 @@ from matplotlib.patches import FancyBboxPatch  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from fastweight.memory import FastWeightMemory, MemoryConfig  # noqa: E402
-from fastweight.npu import step  # noqa: E402
+from fastweight.npu import step, step_int8  # noqa: E402
 from fastweight.rebind import RebindTask, calibrate_rebind, make_rebind_stream  # noqa: E402
 
 LAM = 0.99
@@ -35,9 +36,11 @@ INT4 = dict(lam=LAM, bits=4, rounding="nearest", scale="static")
 PANELS = {
     "fp32": ("Full precision", MemoryConfig(lam=LAM)),
     "chip": ("bf16, as on the chip", "chip"),
+    "chip-int8": ("8-bit, on the chip", "chip-int8"),
     "int4": ("4-bit", MemoryConfig(**INT4)),
     "int4-delta": ("4-bit, delta rule", MemoryConfig(rule="delta", **INT4)),
 }
+DEFAULT = ["fp32", "chip", "int4", "int4-delta"]
 THEMES = {
     "light": dict(font="Segoe UI", surface="#fcfcfb", ink="#0b0b0b", soft="#52514e", cells=("#efeee9", "#2a78d6", "#eb6834", "#c9c8c0")),
     "dark": dict(font="Georgia", surface="#1d1510", ink="#ecdcc0", soft="#ad9a80", cells=("#271d16", "#e4bc7e", "#b16f53", "#4d4136")),
@@ -50,9 +53,13 @@ def replay(system, seed: int, every: int) -> np.ndarray:
     task = RebindTask(seed=seed)
     pool, key_idx, keys, ids, codebook = make_rebind_stream(task, seed)
     values = codebook[ids]
-    if system == "chip":
+    on_chip = system in ("chip", "chip-int8")
+    if on_chip:
         K, V = (x.to(torch.bfloat16).double() for x in (keys, values))
         S = torch.zeros(task.batch, task.d, task.d, dtype=torch.float64)
+        if system == "chip-int8":  # one fixed scale for every seed, as in experiments/npu_int8.py
+            top = calibrate_rebind(MemoryConfig(lam=LAM, bits=8), RebindTask(seed=0)).max()
+            scale = (top / 127).to(torch.bfloat16).item()
     else:
         mem = FastWeightMemory(system, task.batch, task.d, calibrate_rebind(system, task) if system.bits else None)
     latest = torch.full((task.batch, task.pool), -1)
@@ -61,12 +68,14 @@ def replay(system, seed: int, every: int) -> np.ndarray:
     for t in range(task.T):
         if system == "chip":
             _, S = step(S, K[:, t], V[:, t], "residual", LAM, "hebbian")
+        elif system == "chip-int8":
+            _, S = step_int8(S, K[:, t], V[:, t], "split", LAM, scale, "hebbian")
         else:
             mem.write(keys[:, t], values[:, t])
         latest[rows, key_idx[:, t]] = ids[:, t]
         seen[rows, key_idx[:, t], ids[:, t]] = True
         if (t + 1) % every == 0:
-            state = S.float() if system == "chip" else mem.S
+            state = S.float() if on_chip else mem.S
             pred = (torch.einsum("bij,bpj->bpi", state, pool) @ codebook.T).argmax(-1)
             older = seen.gather(2, pred.unsqueeze(-1)).squeeze(-1)
             out = torch.where(older, STALE, NEITHER)
@@ -76,24 +85,27 @@ def replay(system, seed: int, every: int) -> np.ndarray:
     return torch.stack(frames).numpy()
 
 
-def draw(data, titles, theme, out: Path, every: int, fps: int, hold: float, dpi: int):
-    th, n = THEMES[theme], len(titles)
+def draw(data, titles, theme, out: Path, every: int, fps: int, hold: float, dpi: int, cols: int):
+    th, n = THEMES[theme], cols
+    rows = -(-len(titles) // cols)
+    height = 0.45 + 3.4 * rows  # inches: a legend line, then a title, squares and percentages per row
     plt.rcParams["font.family"] = [th["font"], "DejaVu Sans"]
-    fig, axes = plt.subplots(1, n, figsize=(2.75 * n, 3.85), facecolor=th["surface"])
-    fig.subplots_adjust(left=0.02, right=0.98, top=0.78, bottom=0.12, wspace=0.12)
+    fig, axes = plt.subplots(rows, n, figsize=(2.75 * n, height), facecolor=th["surface"], squeeze=False)
+    fig.subplots_adjust(left=0.02, right=0.98, top=1 - 0.847 / height, bottom=0.462 / height, wspace=0.12, hspace=0.34)
+    line = 1 - 0.27 / height
     cells, notes = [], []
-    for ax, title in zip(axes, titles):
+    for ax, title in zip(axes.flat, titles):
         ax.set(xlim=(0, 8), ylim=(8, 0), aspect="equal")
         ax.axis("off")
         ax.set_title(title, color=th["ink"], fontsize=13, fontweight="bold", pad=9)
         cells.append([ax.add_patch(FancyBboxPatch((i % 8 + 0.1, i // 8 + 0.1), 0.8, 0.8, linewidth=0,
                                                   boxstyle="round,pad=0,rounding_size=0.12")) for i in range(64)])
         notes.append(ax.text(4, 8.75, "", ha="center", color=th["ink"], fontsize=12))
-    counter = fig.text(0.98, 0.93, "", ha="right", va="center", color=th["soft"], fontsize=11)
+    counter = fig.text(0.98, line, "", ha="right", va="center", color=th["soft"], fontsize=11)
     x = 0.025
     for name, code in (("latest answer", LATEST), ("old answer", STALE), ("wrong", NEITHER)):
-        fig.patches.append(plt.Rectangle((x, 0.915), 0.09 / n, 0.03, transform=fig.transFigure, color=th["cells"][code]))
-        label = fig.text(x + 0.12 / n, 0.93, name, va="center", color=th["soft"], fontsize=11)
+        fig.patches.append(plt.Rectangle((x, line - 0.058 / height), 0.09 / n, 0.1155 / height, transform=fig.transFigure, color=th["cells"][code]))
+        label = fig.text(x + 0.12 / n, line, name, va="center", color=th["soft"], fontsize=11)
         x = label.get_window_extent(fig.canvas.get_renderer()).x1 / fig.bbox.width + 0.08 / n
 
     writer = (PillowWriter if out.suffix == ".gif" else FFMpegWriter)(fps=fps)
@@ -116,7 +128,8 @@ def draw(data, titles, theme, out: Path, every: int, fps: int, hold: float, dpi:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--panels", nargs="+", choices=PANELS, default=list(PANELS))
+    p.add_argument("--panels", nargs="+", choices=PANELS, default=DEFAULT)
+    p.add_argument("--cols", type=int, help="panels per row (default: all in one row)")
     p.add_argument("--theme", choices=THEMES, default="light")
     p.add_argument("--every", type=int, default=8, help="writes per frame")
     p.add_argument("--fps", type=int, default=12)
@@ -127,7 +140,7 @@ def main():
     data = [np.concatenate([replay(PANELS[name][1], s, a.every) for s in SEEDS], axis=1) for name in a.panels]
     for name, d in zip(a.panels, data):
         print(f"{name:11s} latest {100 * (d[-1] == LATEST).mean():5.2f}  stale {100 * (d[-1] == STALE).mean():5.2f}")
-    draw(data, [PANELS[name][0] for name in a.panels], a.theme, a.out, a.every, a.fps, a.hold, a.dpi)
+    draw(data, [PANELS[name][0] for name in a.panels], a.theme, a.out, a.every, a.fps, a.hold, a.dpi, a.cols or len(a.panels))
     print(f"wrote {a.out}")
 
 
