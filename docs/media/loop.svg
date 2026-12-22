@@ -21,7 +21,7 @@
   <g text-anchor="middle" fill="#52514e" font-size="13.5">
     <text x="115" y="102">something to remember</text><text x="765" y="102">what S says about k</text>
     <text x="440" y="103" fill="#fff">compiled once, never changes</text>
-    <text x="440" y="218">stored in bf16 (INT8 and INT4 simulated)</text>
+    <text x="440" y="218">stored in bf16 or INT8</text>
   </g>
   <g fill="#52514e" font-size="13.5"><text x="542" y="158">new S</text><text x="338" y="158" text-anchor="end">S from last step</text></g>
 </svg>

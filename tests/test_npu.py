@@ -1,7 +1,7 @@
 import torch
 
 from fastweight import update
-from fastweight.npu import FORMS, constant, round_bf16, step
+from fastweight.npu import FORMS, INT8_FORMS, constant, round_bf16, step, step_int8, to_int8
 
 
 def test_round_bf16_matches_torch_except_on_odd_position_ties():
@@ -42,3 +42,27 @@ def test_both_forms_are_close_to_the_float_update():
             lam = constant("direct", 0.99) if form == "direct" else 1 - constant("residual", 0.99)
             assert (new - update(S, k, v, rule, lam, 1.0)).abs().max() < 4e-3
             assert torch.equal(new, round_bf16(new))  # the result is storable as bf16
+
+
+def test_int8_cast_rounds_halves_up_and_saturates():
+    x = torch.tensor([0.5, 1.5, -0.5, -1.5, 127.5, 300.0, -300.0], dtype=torch.float64)
+    assert to_int8(x).tolist() == [1, 2, 0, -1, 127, 127, -128]
+
+
+def test_int8_step_tracks_the_simulator_and_split_has_no_upward_drift():
+    g = torch.Generator().manual_seed(3)
+    k, v = (round_bf16(torch.randn(4, 32, generator=g, dtype=torch.float64) / 32**0.5) for _ in range(2))
+    small = torch.randint(-20, 21, (4, 32, 32), generator=g).double()
+    large = torch.randint(65, 120, (4, 32, 32), generator=g).double()  # here bf16 sums often land on halves
+    scale, drift = 2.0**-8, {}
+    # The delta rule reads S first, so it only gets the state with a realistic readout size.
+    for rule, S in (("delta", small), ("hebbian", small), ("hebbian", large)):
+        for form in INT8_FORMS:
+            _, new = step_int8(S, k, v, form, 0.99, scale, rule)
+            lam = constant("direct", 0.99) if form == "direct" else 1 - constant("residual", 0.99)
+            exact = update(S * scale, k, v, rule, lam, 1.0) / scale
+            error = new - exact.clamp(-128, 127)  # int8 saturates
+            assert torch.equal(new, new.round()) and error.abs().max() < 1.1
+            drift[S is large, form] = error.mean().item()
+    assert drift[True, "residual"] > 0.1
+    assert abs(drift[True, "split"]) < 0.05

@@ -76,13 +76,20 @@ bf16 is Torq's main path, and every op the step needs is listed as NPU-supported
 - λ close to 1 doesn't survive as a bf16 constant. Use the residual form.
 - The board has no `ml_dtypes`, which the IREE Python API needs in order to load. `run_stream.py` works around it.
 
+**INT8 state (2026-12-21):** `board/step_int8_mlir.py` keeps S as int8 codes, does the math in bf16 and casts back. That sidesteps the int8 add bug below. Things to know:
+
+- These files mix `linalg` and `tosa` ops, so they also need `--iree-input-type=tosa-torq`.
+- Going from bf16 to int8 needs `tosa.cast`. `arith.fptosi`, `math.roundeven` and a `linalg` clamp didn't compile for the NPU. `arith.sitofp` works for the other direction.
+- On all 65,536 bf16 inputs, that cast saturates at -128 and 127 and rounds exact halves toward +∞.
+- Round the change to int8 before adding it to S. Rounding the sum instead rounds twice, and large entries creep upward. See the [INT8 results](../results/npu/int8/notes.md).
+
 ## Known risks
 
 - **No int4 state.** Torq supports int4 only for *weights*, so our INT4 results can't be reproduced on this chip. The state has to be int8, int16, or bf16.
-- **Open int8 bug**, [torq-compiler#28](https://github.com/synaptics-torq/torq-compiler/issues/28): adding two int8 tensors with different scales can compile to a malformed add. `lam*S + outer(...)` is exactly that pattern. This is why bf16 comes first.
+- **Open int8 bug**, [torq-compiler#28](https://github.com/synaptics-torq/torq-compiler/issues/28): adding two int8 tensors with different scales can compile to a malformed add. `lam*S + outer(...)` is exactly that pattern. This is why bf16 came first. The INT8 version avoids it by never adding two int8 tensors.
 - **int8 scales for fed-back state aren't pinned automatically.** ONNX Runtime calibrates `S` and `S_new` independently, so we'd have to force identical scales (`TensorQuantOverrides`) or hand-write the graph.
 - **int8 matrix-vector products accumulate in int16**, which can overflow at d=128. Use `matmul` (int32 accumulate).
-- **Rounding:** the NPU requantizes with round-to-nearest, ties toward +∞ ("NTP"). That differs from our simulator's round-half-to-even only at exact ties.
+- **Rounding:** the NPU requantizes with round-to-nearest, ties toward +∞ ("NTP"). That differs from our simulator's round-half-to-even only at exact ties, but ties are common once a value has already been rounded to bf16.
 - **Speed isn't the point.** A single step is tiny, and per-call overhead will dominate. We're testing numerics, not throughput.
 
 ## Sources

@@ -60,3 +60,31 @@ def step(S: torch.Tensor, k: torch.Tensor, v: torch.Tensor, form: str, lam: floa
         raise ValueError(f"unknown rule: {rule}")
     write, decay = mul(err[:, :, None] * k[:, None, :]), mul(c * S)
     return p, add(decay + write) if form == "direct" else add(S + add(write - decay))
+
+
+INT8_FORMS = ("direct", "residual", "split")
+
+
+def to_int8(x: torch.Tensor) -> torch.Tensor:
+    """The NPU's bf16 -> int8 cast: exact halves go toward +infinity, and it saturates."""
+    return torch.floor(x + 0.5).clamp(-128, 127)
+
+
+def step_int8(S: torch.Tensor, k: torch.Tensor, v: torch.Tensor, form: str, lam: float, scale: float,
+              rule: str = "delta"):
+    """The step in board/step_int8_mlir.py. S holds int8 codes as float64. Returns (S k * scale, S_new)."""
+    if form not in INT8_FORMS or rule not in ("delta", "hebbian"):
+        raise ValueError(f"unknown form or rule: {form}, {rule}")
+    c = constant("direct" if form == "direct" else "residual", lam)
+    bf16 = lambda x: torch.tensor(x, dtype=torch.float32).to(torch.bfloat16).item()
+    add, mul = round_bf16, lambda x: round_bf16(x, multiply=True)
+    p = mul(matvec(S, k) * bf16(scale))
+    err = v
+    if rule == "delta":
+        err = add(v - mul(c * p)) if form == "direct" else add(add(v - p) + mul(c * p))
+    write = mul(err[:, :, None] * mul(k * bf16(1.0 / scale))[:, None, :])
+    faded = mul(c * S)
+    if form == "direct":
+        return p, to_int8(add(faded + write))
+    change = add(write - faded)
+    return p, to_int8(add(S + (to_int8(change) if form == "split" else change)))

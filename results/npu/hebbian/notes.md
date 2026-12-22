@@ -38,7 +38,7 @@ Prediction 1 is the strongest test of the chip model so far. In the delta-rule r
 
 ## Limits
 
-One board, one memory size, synthetic tasks, β = 1, two decay rates, one compiler version. INT8 state hasn't run on the chip.
+One board, one memory size, synthetic tasks, β = 1, two decay rates, one compiler version. INT8 state was run afterward: [results](../int8/notes.md).
 
 ## Reproduce
 

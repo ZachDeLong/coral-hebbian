@@ -3,10 +3,11 @@
 The state S never leaves the device between steps: each call's S_new buffer is the
 next call's S. Needs only numpy and torq-runtime.
 
-    python run_stream.py stream.npz step.vmfb read.vmfb out.npz [--hw astra_machina|sim]
+    python run_stream.py stream.npz step.vmfb read.vmfb out.npz [--hw astra_machina|sim] [--state bf16|int8]
 
 stream.npz (all uint16, raw bf16 bits):  keys, values (B, T, d);  queries (B, d, n)
 out.npz:  S (B, d, d);  before (B, T, d) = S k just before each write;  answers (B, d, n);  step_us (B, T)
+With --state int8, S is int8 codes instead of bf16 bits.
 """
 
 import argparse
@@ -31,7 +32,7 @@ except ImportError:
 
 import iree.runtime as rt
 
-BF16 = int(rt.HalElementType.BFLOAT_16)
+BF16, INT8 = int(rt.HalElementType.BFLOAT_16), int(rt.HalElementType.INT_8)
 
 
 class Program:
@@ -56,12 +57,12 @@ def to_device(device, bits):
         allowed_usage=rt.BufferUsage.DEFAULT | rt.BufferUsage.MAPPING,
         device=device,
         buffer=np.ascontiguousarray(bits),
-        element_type=BF16,
+        element_type=INT8 if bits.dtype == np.int8 else BF16,
     )
 
 
-def to_host(view):
-    return view.map().asarray(view.shape, np.dtype(np.uint16)).copy()
+def to_host(view, dtype=np.uint16):
+    return view.map().asarray(view.shape, np.dtype(dtype)).copy()
 
 
 def main():
@@ -69,6 +70,7 @@ def main():
     for name in ("stream", "step", "read", "out"):
         ap.add_argument(name)
     ap.add_argument("--hw", default="astra_machina")
+    ap.add_argument("--state", choices=("bf16", "int8"), default="bf16")
     ap.add_argument("--batches", type=int)
     ap.add_argument("--steps", type=int)
     a = ap.parse_args()
@@ -82,16 +84,17 @@ def main():
     keys, values = keys[:, : a.steps], values[:, : a.steps]
     assert keys.dtype == values.dtype == queries.dtype == np.uint16
     B, T, d = keys.shape
-    S_out, before = np.empty((B, d, d), np.uint16), np.empty((B, T, d), np.uint16)
+    state = np.int8 if a.state == "int8" else np.uint16
+    S_out, before = np.empty((B, d, d), state), np.empty((B, T, d), np.uint16)
     answers, step_us = np.empty(queries.shape, np.uint16), np.empty((B, T), np.float32)
     for b in range(B):
-        S = to_device(device, np.zeros((d, d), np.uint16))
+        S = to_device(device, np.zeros((d, d), state))
         for t in range(T):
             t0 = time.perf_counter()
             p, S = step(S, to_device(device, keys[b, t, :, None]), to_device(device, values[b, t, :, None]))
             before[b, t] = to_host(p)[:, 0]
             step_us[b, t] = (time.perf_counter() - t0) * 1e6
-        S_out[b] = to_host(S)
+        S_out[b] = to_host(S, state)
         answers[b] = to_host(read(S, to_device(device, queries[b]))[0])
     np.savez(a.out, S=S_out, before=before, answers=answers, step_us=step_us)
     print(f"{B} streams x {T} steps on {a.hw}: median {np.median(step_us):.0f} us/step, total {step_us.sum() / 1e6:.1f} s")

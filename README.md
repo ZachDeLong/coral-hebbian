@@ -2,7 +2,7 @@
 
 **Can a brain-style memory keep learning on a chip that stores its numbers in very few bits?**
 
-On Google's Coralboard, yes. We ran the memory on the board's NPU for more than a million steps in bf16 (16 bits per number), and it scores within a point of full precision on both tasks. In simulation, 8 bits mostly works too. At 4 bits, something stranger happens: the memory keeps giving you the old answer.
+On Google's Coralboard, yes. We ran the memory on the board's NPU for almost three million steps. In bf16 (16 bits per number) it stays within a point of full precision. INT8 (8 bits) works on the chip too, as long as you're careful about what gets rounded. At 4 bits, which we could only simulate, something stranger happens: the memory keeps giving you the old answer.
 
 ![64 squares per memory, one for each key, while the keys keep getting new values. Full precision and bf16 stay mostly on the latest answer. The 4-bit Hebbian memory fills up with old answers. The 4-bit delta rule stays on the latest.](docs/media/replay.gif)
 
@@ -11,7 +11,7 @@ On Google's Coralboard, yes. We ran the memory on the board's NPU for more than 
 | Stored as | Does the memory hold up? | Tested on |
 |---|---|---|
 | **bf16** | Yes, it matches full precision | **the chip** and simulation |
-| **INT8** | Mostly: recall within about 6%, if old memories slowly fade | simulation |
+| **INT8** | Delta rule: yes. Hebbian: mostly, with a few more old answers, and only if old memories slowly fade | **the chip** and simulation |
 | **INT4** | Hebbian: no, 57% old answers. Delta rule: mostly, if the rounding scale is fixed | simulation |
 
 > **Preliminary:** one board, one memory size (128 × 128), synthetic tasks, 3–10 seeds.
@@ -35,15 +35,21 @@ S <- λ·S + β·(v - λ·S·k)·kᵀ  delta rule: write only the error, which o
 
 ## What we found
 
-### 1. It works on the real chip, if you write the decay carefully
+### 1. It works on the real chip, if you're careful what gets rounded
 
-We ran both rules on the NPU in bf16, 589,824 steps each, with S staying on the device. bf16 can't store numbers near 1 precisely: 0.99 becomes 0.988, and 0.999 becomes exactly 1. So the obvious `λ·S + write` forgets at the wrong rate. Writing the same update as `S + (write − (1−λ)·S)` fixes it.
+**bf16.** We ran both rules on the NPU, 589,824 steps each, with S staying on the device. bf16 can't store numbers near 1 precisely: 0.99 becomes 0.988, and 0.999 becomes exactly 1. So the obvious `λ·S + write` forgets at the wrong rate. Writing the same update as `S + (write − (1−λ)·S)` fixes it.
 
 ![The careful form matches the simulator for both rules. The obvious form recalls fewer items at decay 0.99 and gives more old answers at 0.999.](docs/media/chip.png)
 
 The 74% old answers on the right are the Hebbian rule's own weakness at slow decay, since full precision has them too. The delta rule gives 0.02% there.
 
-**We can also predict the chip exactly.** We worked out how it rounds and put that in [`fastweight/npu.py`](fastweight/npu.py). Fitted only on delta-rule runs, it then predicted all 24 Hebbian runs bit for bit before they ran. ([delta-rule results](results/npu/notes.md), [Hebbian results](results/npu/hebbian/notes.md))
+**INT8.** The careful bf16 form isn't enough here. The chip does the math in bf16 and then rounds to INT8, so each sum gets rounded twice, and it always rounds exact halves up. Large entries land on a half about every other step, so the whole memory creeps upward. The fix is to round only the change and then add it, which is exact: `S + round(write − (1−λ)·S)`.
+
+![In INT8, rounding only the change stays close to full precision. Rounding the sum, or using the obvious form, leaves the Hebbian rule with 5% and 2% latest answers at decay 0.999, against 24% at full precision.](docs/media/chip-int8.png)
+
+Written that way, the chip matches the INT8 simulator for both rules. The delta rule stays within 1.4% of full-precision recall. The Hebbian rule at λ = 0.999 gives 20% latest answers against 24%, and the simulator shows the same loss.
+
+**We can also predict the chip exactly.** We worked out how it rounds and put that in [`fastweight/npu.py`](fastweight/npu.py). Fitted only on delta-rule runs, it then predicted all 24 Hebbian runs bit for bit before they ran. With the INT8 rounding added, it did the same for all 72 INT8 runs. ([delta-rule results](results/npu/notes.md), [Hebbian results](results/npu/hebbian/notes.md), [INT8 results](results/npu/int8/notes.md))
 
 ### 2. At 4 bits, a Hebbian memory answers from the past
 
@@ -53,7 +59,7 @@ Rounding creates a dead zone. When decay would shrink a small entry by less than
 
 The delta rule avoids this because it forgets by subtracting the old value, not by fading it. It isn't immune, though. If the rounding scale adjusts every step, new writes round away and it gets 3% right or less from λ = 0.995 up. With a fixed scale it stays above 90%, but recalls 15–27% fewer items than full precision at λ ≥ 0.999. A 4-bit Hebbian memory with λ ≥ 0.999 all but stops learning under either scale.
 
-INT8 holds up much better. The delta rule stays within 1.5% of full-precision recall. The Hebbian rule recalls up to 6% *more*, because rounding slows its forgetting, at the cost of slightly more old answers (61% against 55% at λ = 0.998). ([full results](results/rebind/notes.md))
+INT8 holds up much better in simulation. The delta rule stays within 1.5% of full-precision recall. The Hebbian rule recalls up to 6% *more*, because rounding slows its forgetting, at the cost of slightly more old answers (61% against 55% at λ = 0.998). ([full results](results/rebind/notes.md))
 
 ### 3. A write has to be big enough to survive rounding
 
@@ -78,13 +84,12 @@ Before running it, we [committed a prediction](results/bf16/predictions.md) that
 
 ## What to run on the chip
 
-Use the delta rule, stored as bf16, with the decay written as `S + (write − (1−λ)·S)`. In simulation, INT8 with one fixed scale is the next best option. The chip's Torq compiler supports INT4 only for weights, not for a changing state like S, so the INT4 results are about low-precision memory in general.
+Use the delta rule, stored as bf16, with the decay written as `S + (write − (1−λ)·S)`. INT8 halves the size of S and scores about the same, but it needs a scale picked in advance and the change rounded before it's added. It isn't faster, because the math is still bf16. The chip's Torq compiler supports INT4 only for weights, not for a changing state like S, so the INT4 results are about low-precision memory in general.
 
 ## Next
 
-1. **INT8 on the board**, where the chip's own rescaling comes into play.
-2. **Find where bf16 breaks.** Its rounding step grows with the entry, so very long memories with no decay, or the same pair written hundreds of times, should eventually fail.
-3. **A camera demo:** show the board a new object a few times and have it recognize the object afterward, with no training run.
+1. **Find where bf16 breaks.** Its rounding step grows with the entry, so very long memories with no decay, or the same pair written hundreds of times, should eventually fail.
+2. **A camera demo:** show the board a new object a few times and have it recognize the object afterward, with no training run.
 
 ## How the experiments work
 
@@ -93,7 +98,7 @@ Use the delta rule, stored as bf16, with the decay written as `S + (write − (1
 - **Rounding:** in the simulator, S is snapped to a symmetric integer grid after every write, and the math inside a step stays float. The grid is **static** (fixed in advance from a separate float run, as a compiled model would be) or **dynamic** (rescaled every step). Rounding is **nearest** or **stochastic**.
 - Every setup sees the same stream for a given seed, so comparisons are paired.
 
-**Full numbers and caveats:** [recall](results/phase1-notes.md) · [write size](results/writesize/notes.md) · [changing values](results/rebind/notes.md) · [bf16](results/bf16/notes.md) · on the NPU: [delta](results/npu/notes.md), [Hebbian](results/npu/hebbian/notes.md)
+**Full numbers and caveats:** [recall](results/phase1-notes.md) · [write size](results/writesize/notes.md) · [changing values](results/rebind/notes.md) · [bf16](results/bf16/notes.md) · on the NPU: [delta](results/npu/notes.md), [Hebbian](results/npu/hebbian/notes.md), [INT8](results/npu/int8/notes.md)
 
 ## Reproduce
 
@@ -118,7 +123,7 @@ python -m venv .venv
 .venv/Scripts/python experiments/sweep.py --seeds 3 --lams 0.99 0.995 0.997 0.998 0.999 1.0 --out results/bf16/recall
 .venv/Scripts/python experiments/rebind_sweep.py --seeds 3 --lams 0.99 0.995 0.997 0.998 0.999 1.0 --out results/bf16/rebind
 .venv/Scripts/python experiments/answers.py
-# the animation at the top, and the chip chart (from the committed NPU scores)
+# the animation at the top, and the chip charts (from the committed NPU scores)
 .venv/Scripts/python experiments/replay.py
 .venv/Scripts/python experiments/chip_chart.py
 ```
@@ -127,7 +132,7 @@ Add `--quick` to any sweep for a few-second smoke test.
 
 </details>
 
-To run it on a board, see the [bring-up notes](docs/board-bringup.md) and the [NPU steps](results/npu/notes.md#reproduce).
+To run it on a board, see the [bring-up notes](docs/board-bringup.md) and the NPU steps for [bf16](results/npu/notes.md#reproduce) and [INT8](results/npu/int8/notes.md#reproduce).
 
 <details>
 <summary>What's in each folder</summary>
@@ -142,10 +147,11 @@ experiments/collapse.py    quantized/fp32 against write size
 experiments/rebind_sweep.py  rebinding grid
 experiments/answers.py     the chart in finding 2
 experiments/replay.py      the animation at the top of this README
-experiments/chip_chart.py  the chart in finding 1
-fastweight/npu.py          the memory step with the NPU's exact bf16 rounding
+experiments/chip_chart.py  the charts in finding 1
+fastweight/npu.py          the memory step with the NPU's exact bf16 and INT8 rounding
 board/                     the step as MLIR, its compile script, and the on-board runner
 experiments/npu.py         NPU against simulator: streams, predictions, scoring
+experiments/npu_int8.py    the same for INT8 state
 tests/                     dead zone, stochastic unbiasedness, exact recall, delta overwrite, rebind scoring, chip rounding
 docs/                      board bring-up notes, README images
 results/                   CSVs, plots, and notes for every run above
