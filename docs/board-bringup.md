@@ -1,6 +1,6 @@
 # Coralboard bring-up
 
-A checklist from unboxing to running our memory step on the NPU. It was compiled from Google's and Synaptics' docs and the Torq compiler source on 2026-09-24, and **hasn't been tried on our board yet**. Update it as we go.
+A checklist from unboxing to running our memory step on the NPU. It was compiled from Google's and Synaptics' docs and the Torq compiler source on 2026-09-24, and steps 1 and 3 worked on our board on 2026-12-21. A tiny bf16 test (`a @ b + a`, 16×16) then ran on the NPU and matched the host simulator bit for bit, using the 2.3.2 compiler with both the 2.3.2 runtime and the image's own 2.1 runtime. The delta-rule memory step then ran on the NPU and matched the simulator ([results](../results/npu/notes.md)). Step 2 **hasn't been tried yet**. Update it as we go.
 
 ## What you need
 
@@ -28,11 +28,11 @@ Windows sharing doesn't survive a PC reboot, so repeat step 1 after restarting. 
 ## 3. Reflash to SDK 2.5.0, if the image is older
 
 1. Download the image with [`get_sl2619_coralboard_oobe_scarthgap_6.12_v2.5.0_image.bat`](https://github.com/synaptics-astra/sdk/releases/download/scarthgap_6.12_v2.5.0/get_sl2619_coralboard_oobe_scarthgap_6.12_v2.5.0_image.bat).
-2. Get the flasher from [synaptics-astra/usb-tool](https://github.com/synaptics-astra/usb-tool): `bin/win/astra-update.exe`, the `astra-usbboot-images/sl2610_coralboard` boot images, and `update_emmc.bat`. Put the image folder, named `eMMCimg`, next to it.
+2. Get the flasher from [synaptics-astra/usb-tool](https://github.com/synaptics-astra/usb-tool), **tag `astra-update-v2.0.3`, not the newest**. The tool's README says the Google I/O Edition needs v2.0.3 to boot, and newer versions only support the retail board. You need `bin/win/astra-update.exe`, the `astra-usbboot-images/sl2610_coralboard` boot images, and `update_emmc.bat`. Put the image folder, named `eMMCimg`, next to it.
 3. Install the [Google USB Driver](https://developer.android.com/studio/run/win-usb). Since SDK 2.4 the board flashes over fastboot.
-4. Enter USB download mode: **hold USER and click RESET**. Then run `update_emmc.bat`.
+4. Start `update_emmc.bat`, which waits for the board. Then enter USB download mode: **hold USER, click RESET, and let go of USER after about three seconds**. The flash took about 5 minutes.
 5. **Let the board reset itself when it's done.** Resetting it by hand can corrupt partitions.
-6. Keep work in `/home/root`, because the root partition is small.
+6. Keep work in `/home/root`, including any Python packages. On 2.5.0 the root partition is 99% full (32 MB free).
 
 ## 4. Compiler on the PC (WSL)
 
@@ -67,6 +67,14 @@ bf16 is Torq's main path, and every op the step needs is listed as NPU-supported
    r = VMFBInferenceRunner("step.vmfb", device_uri="torq")
    ```
 5. Compare against our simulator on the same stream. That comparison is the result.
+
+**What we actually did (2026-12-21):** we wrote the step directly as MLIR instead of going through ONNX (`board/step_mlir.py`), and ran it with a small runner on the IREE Python API (`board/run_stream.py`). Things to know:
+
+- Torq compiler 2.3.2 works with the 2.5.0 image's 2.1 kernel module.
+- The compiler won't put the named op `linalg.add` on the NPU. The same add as `linalg.generic` works.
+- Compile with `--torq-hw=SL2610 --torq-disable-host --torq-disable-css`.
+- λ close to 1 doesn't survive as a bf16 constant. Use the residual form.
+- The board has no `ml_dtypes`, which the IREE Python API needs in order to load. `run_stream.py` works around it.
 
 ## Known risks
 

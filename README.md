@@ -6,13 +6,13 @@ In simulation, 8-bit mostly works and 4-bit mostly doesn't:
 
 - **INT8** recall stays within about 6% of full precision, as long as old memories slowly fade.
 - **INT4** fails in a stranger way. After a value changes, a Hebbian memory often keeps giving the old one: 57% stale answers in the test below, against 12% at full precision.
-- **bf16**, the main format on the chip this is meant for, has matched full precision in every test so far.
+- **bf16**, the main format on the chip this is meant for, has matched full precision in every simulated test, and now **on the chip itself**.
 
 ![Share of latest, older and wrong answers for each storage format, for the Hebbian and delta rules](results/rebind/answers.png)
 
 *What the memory answers after each of 64 keys has been given a new value about 16 times (decay λ = 0.99, 3 seeds). The delta rule is a variant that subtracts the old value when it writes a new one.*
 
-> **Status:** simulation only (PyTorch, fake quantization). Nothing has run on the board yet; that's next. Findings are **preliminary**: 3–10 seeds, one memory size (d = 128), synthetic tasks.
+> **Status:** the bf16 delta rule runs on the Coralboard's NPU and matches the simulator. Everything else here, including all INT8 and INT4 results, is simulation (PyTorch, fake quantization). Findings are **preliminary**: 3–10 seeds, one memory size (d = 128), synthetic tasks.
 
 ## Why this matters
 
@@ -53,9 +53,19 @@ With λ = 0.999, INT8 stayed at 0.99–1.02× at all four lengths. Two common fi
 
 **4. We got bf16 wrong, and the mistake was useful.** Before running it, we [committed a prediction](results/bf16/predictions.md) that bf16 would stop forgetting at λ ≥ 0.998, for the same dead-zone reason as INT4. It didn't. The prediction only considered entries sitting still, but every step also adds a write, and a typical write is 4–15 bf16 steps wide. That makes the rounding errors vary from step to step instead of cancelling the decay each time. It's the rule from finding 3 again. ([results](results/bf16/notes.md))
 
+**5. It works on the real chip, if you write the decay carefully.** We ran the bf16 delta rule on the NPU for 589,824 steps, with S staying on the device. In bf16, a decay of 0.99 gets stored as 0.988, and 0.999 as exactly 1, so the obvious `λ·S + write` forgets at the wrong rate. Writing the same update as `S + (write − (1−λ)·S)` fixes it:
+
+| items recalled of 512 | λ = 0.99 | λ = 0.999 |
+|---|---|---|
+| simulator, fp32 | 97.7 | 152.8 |
+| NPU, `S + (write − (1−λ)·S)` | 97.7 | 152.8 |
+| NPU, `λ·S + write` | 89.2 | 161.2 (never forgets) |
+
+We also worked out how the chip rounds, and [`fastweight/npu.py`](fastweight/npu.py) reproduces it bit for bit in all 24 runs. ([results](results/npu/notes.md))
+
 **What to run on the chip:** the delta rule, stored as bf16, or as INT8 with one static scale for the whole state. The chip's Torq compiler supports INT4 only for weights, not for state like S, so the INT4 results are about low-precision memory in general.
 
-**Full numbers and caveats:** [recall](results/phase1-notes.md) · [write size](results/writesize/notes.md) · [changing values](results/rebind/notes.md) · [bf16](results/bf16/notes.md)
+**Full numbers and caveats:** [recall](results/phase1-notes.md) · [write size](results/writesize/notes.md) · [changing values](results/rebind/notes.md) · [bf16](results/bf16/notes.md) · [on the NPU](results/npu/notes.md)
 
 ## How it works
 
@@ -76,7 +86,7 @@ S <- λ·S + β·(v - λ·S·k)·kᵀ  delta rule: write only the error, which o
 ## Next
 
 1. **Find where bf16 breaks.** Its rounding step is relative to the entry, so writes shrink relative to it as entries grow: very long memories with no decay, or the same association written hundreds of times.
-2. **On the board** ([bring-up checklist](docs/board-bringup.md)): export the update step `(k, v, S) -> (readout, S')` as a static graph, compile it with Synaptics' Torq compiler, and check that the NPU matches the simulation. Rounding, saturation, and requantization differences are findings too.
+2. **More on the board** ([bring-up notes](docs/board-bringup.md)): the Hebbian rule, then INT8 state, where the chip's own requantization comes into play.
 3. **Demo:** a camera few-shot learner. Show the Coralboard a new object a few times and it recognizes it afterward, learning with no backprop.
 
 ## Reproduce
@@ -114,6 +124,9 @@ experiments/sweep.py       recall grid: CSVs + forgetting-curve plots
 experiments/collapse.py    quantized/fp32 against write size
 experiments/rebind_sweep.py  rebinding grid
 experiments/answers.py     the chart at the top of this README
+fastweight/npu.py          the delta-rule step with the NPU's exact bf16 rounding
+board/                     the step as MLIR, its compile script, and the on-board runner
+experiments/npu.py         NPU against simulator: streams, predictions, scoring
 tests/                     dead zone, stochastic unbiasedness, exact recall, delta overwrite, rebind scoring
 results/                   CSVs, plots, and notes for every run above
 ```
